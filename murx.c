@@ -1,6 +1,6 @@
 /*
  * This file is part of murx - An ultra-minimalist, single-file, terminal
- * multiplexer: https://codeberg.org/armin/murx
+ * multiplexer: https://xw3.org/murx/murx
  *
  * Copyright 2026 Armin Jenewein <a@bsd.pm>
  * Licensed under the terms of the Apache-2.0 license.
