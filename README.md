@@ -319,7 +319,7 @@ window.
 | `Ctrl-A Ctrl-A` | last window |
 | `Ctrl-A w`, `Ctrl-A Ctrl-W`, `Ctrl-A "` | window menu (↑/↓, `j`/`k`, Enter) |
 | `Ctrl-A A` | temporarily rename window (until the next automatic name refresh) |
-| `Ctrl-A 0` … `Ctrl-A 9` | select window by its number in the status line |
+| `Ctrl-A 0` … `Ctrl-A 9` | select pane by its `[N:]` title number (switches windows) |
 | `Ctrl-A -` | split top/bottom |
 | `Ctrl-A \|`, `Ctrl-A %` | split left/right |
 | `Ctrl-A h` `Ctrl-A j` `Ctrl-A k` `Ctrl-A l`, `Ctrl-A` ↑/↓/←/→ | select pane |
@@ -338,7 +338,9 @@ window.
 
 Two bindings worth noting: `Ctrl-A Ctrl-H`/`Ctrl-A Ctrl-L` resize the pane
 (they do not switch windows), and `Ctrl-A k` selects the pane above while
-`Ctrl-A K` kills it.
+`Ctrl-A K` kills it. Digits select panes: `Ctrl-A 3` selects pane `3` from its
+title bar, switching windows if needed. This replaces the old window-number
+shortcuts; use `Ctrl-A n`, `Ctrl-A p` or `Ctrl-A w` to change windows.
 
 ## Menu
 
@@ -376,9 +378,9 @@ Press `Ctrl-A`, then `Page Up` to scroll back in the active pane. Use
 `Page Up` and `Page Down` without the prefix to move through history.
 `Ctrl-A [` opens scrollback at the current screen. Press `q`, Escape,
 Enter or Ctrl-C to return to live output. While browsing, use the usual
-window shortcuts to switch directly, including `Ctrl-A n`, `Ctrl-A p`,
-`Ctrl-A 0` through `Ctrl-A 9`, a double prefix, or `Ctrl-A w` for the window
-chooser. Use `Ctrl-A c` to create a window while browsing. Returning to a 
+window and pane shortcuts to switch directly, including `Ctrl-A n`, `Ctrl-A p`,
+`Ctrl-A 0` through `Ctrl-A 9` for panes, a double prefix, or `Ctrl-A w` for the
+window chooser. Use `Ctrl-A c` to create a window while browsing. Returning to a
 window restores its scrollback view and position.
 
 Each pane keeps up to 2,000 lines of normal screen history by default.

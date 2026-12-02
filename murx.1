@@ -176,7 +176,8 @@ temporarily rename window (until the next automatic name refresh).
 
 .TP
 .B Ctrl\-A 0 ... Ctrl\-A 9
-select window by its number in the status line.
+select the pane with that number in its title bar, switching windows if needed.
+Window selection remains available through Ctrl\-A n, Ctrl\-A p and Ctrl\-A w.
 
 .TP
 .B Ctrl\-A \-
@@ -266,8 +267,9 @@ Ctrl-A Page Up freezes the active pane's history and moves up one page.
 Ctrl-A [ opens the view at the current screen.
 Use Page Up and Page Down without a prefix to browse;
 q, Escape, Enter or Ctrl-C returns to live output.
-The usual window shortcuts work in scrollback, including Ctrl-A n, Ctrl-A p,
-Ctrl-A 0 through Ctrl-A 9, a double prefix, and Ctrl-A w for the window chooser.
+The usual window and pane selection shortcuts work in scrollback, including
+Ctrl-A n, Ctrl-A p, Ctrl-A 0 through Ctrl-A 9, a double prefix, and Ctrl-A w
+for the window chooser.
 Use Ctrl-A c to create a window while browsing.
 Returning to a window restores its scrollback view and position.
 .PP

@@ -3655,6 +3655,28 @@ static void cycle_pane(Session *s, int dir) {
     invalidate_clients(s);
 }
 
+/* Jump to the pane whose title-bar [N:] number matches id, even when it is
+ * in another window. Returns 1 when a pane with that number exists. */
+static int select_pane_id(Session *s, int id) {
+    Pane *list[128];
+    for (Window *w = s->windows; w; w = w->next) {
+        int n = 0;
+        if (w->root) layout_collect(w->root, list, &n);
+        for (int i = 0; i < n; i++) {
+            if (list[i]->id != id) continue;
+            if (w != s->cur) {
+                w->active = list[i];
+                select_window(s, w);
+            } else if (w->active != list[i]) {
+                w->active = list[i];
+                invalidate_clients(s);
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static void resize_pane_dir(Session *s, int dx, int dy, int amount) {
     Window *w = s->cur;
     if (!w || !w->active) return;
@@ -4132,7 +4154,10 @@ static void prefix_command(Client *c, Session *s, int key) {
         select_pane_dir(s, 1, 0);
         break;
     default:
-        if (key >= '0' && key <= '9') select_window_index(s, key - '0');
+        if (key >= '0' && key <= '9') {
+            int n = key - '0';
+            if (!select_pane_id(s, n)) select_window_index(s, n);
+        }
         break;
     }
 }
@@ -6200,7 +6225,7 @@ static void print_help(FILE *out) {
     help_row(out, "Ctrl-A", "last window (press prefix twice)");
     help_row(out, "w, Ctrl-W, \"", "window menu");
     help_row(out, "A", "rename window");
-    help_row(out, "0 .. 9", "select window by number");
+    help_row(out, "0 .. 9", "select pane by [N:] number (switches windows)");
     help_row(out, "&", "kill window (confirm)");
 
     fputs("\nPanes\n", out);
