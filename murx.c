@@ -3218,6 +3218,44 @@ static int write_all(int fd, const void *data, size_t len) {
     return 0;
 }
 
+static int write_all_timeout(int fd, const void *data, size_t len, int timeout_ms) {
+    const char *p = data;
+    long long deadline = now_ms() + timeout_ms;
+    int flags = fcntl(fd, F_GETFL, 0);
+    int blocking = flags >= 0 && !(flags & O_NONBLOCK);
+    if (blocking) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    int rc = -1;
+    while (len > 0) {
+        ssize_t n = write(fd, p, len > (size_t)SSIZE_MAX ? (size_t)SSIZE_MAX : len);
+        if (n > 0) {
+            p += n;
+            len -= (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            long long left = deadline - now_ms();
+            if (left <= 0) { errno = ETIMEDOUT; break; }
+            struct pollfd pfd = { fd, POLLOUT, 0 };
+            int pr = poll(&pfd, 1, (int)(left > INT_MAX ? INT_MAX : left));
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0) {
+                if (pr == 0) errno = ETIMEDOUT;
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+    if (len == 0) rc = 0;
+    if (blocking) {
+        int saved = errno;
+        fcntl(fd, F_SETFL, flags);
+        errno = saved;
+    }
+    return rc;
+}
+
 static int send_msg(int fd, uint32_t type, const void *data, size_t len) {
     MsgHdr h;
     if (len > UINT32_MAX) { errno = EMSGSIZE; return -1; }
@@ -3807,19 +3845,8 @@ static void client_invalidate(Client *c) {
 static void client_detach(Client *c, const char *msg) {
     if (c->fd < 0) return;
     client_send_msg(c, S_DETACH, msg, size_add(strlen(msg), 1));
-    if (c->outoff < c->outlen) {
-        int flags = fcntl(c->fd, F_GETFL, 0);
-        if (flags >= 0) fcntl(c->fd, F_SETFL, flags & ~O_NONBLOCK);
-        while (c->outoff < c->outlen) {
-            ssize_t n = write(c->fd, c->out + c->outoff, c->outlen - c->outoff);
-            if (n > 0) {
-                c->outoff += (size_t)n;
-                continue;
-            }
-            if (n < 0 && errno == EINTR) continue;
-            break;
-        }
-    }
+    /* Best effort: never block the server draining a stuck client. */
+    client_flush(c);
     close(c->fd);
     c->fd = -1;
     c->dead = 1;
@@ -5161,17 +5188,64 @@ static void server_handoff(Client *c, Session *s, int handoff_fd,
     if (handoff_fd < 0 ||
         session_serialize(s, &b, fds, &nfds, c, adopt_skip) < 0 ||
         b.len == 0 || b.len > MAX_HANDOFF_BYTES) {
-        if (handoff_fd >= 0) (void)write_all(handoff_fd, &fail, sizeof fail);
+        if (handoff_fd >= 0)
+            (void)write_all_timeout(handoff_fd, &fail, sizeof fail, ADOPT_TIMEOUT_MS);
         free(b.p);
         return;
     }
-    if (send_msg_fds(handoff_fd, S_HANDOFF, b.p, b.len, fds, (size_t)nfds) < 0) {
-        (void)write_all(handoff_fd, &fail, sizeof fail);
-    } else {
+
+    int flags = fcntl(handoff_fd, F_GETFL, 0);
+    int blocking = flags >= 0 && !(flags & O_NONBLOCK);
+    if (blocking) fcntl(handoff_fd, F_SETFL, flags | O_NONBLOCK);
+
+    MsgHdr h = { S_HANDOFF, (uint32_t)b.len };
+    char control[CMSG_SPACE(MAX_HANDOFF_FDS * sizeof(int))];
+    memset(control, 0, sizeof control);
+    struct iovec iov = { &h, sizeof h };
+    struct msghdr msg;
+    memset(&msg, 0, sizeof msg);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    if (nfds > 0) {
+        msg.msg_control = control;
+        msg.msg_controllen = CMSG_SPACE((size_t)nfds * sizeof(int));
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN((size_t)nfds * sizeof(int));
+        memcpy(CMSG_DATA(cm), fds, (size_t)nfds * sizeof(int));
+    }
+
+    long long deadline = now_ms() + ADOPT_TIMEOUT_MS;
+    int ok = 0;
+    for (;;) {
+        ssize_t n = sendmsg(handoff_fd, &msg, 0);
+        if (n >= 0) { ok = 1; break; }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+        long long left = deadline - now_ms();
+        if (left <= 0) break;
+        struct pollfd pfd = { handoff_fd, POLLOUT, 0 };
+        int pr = poll(&pfd, 1, (int)(left > INT_MAX ? INT_MAX : left));
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr <= 0) break;
+    }
+
+    if (ok) {
+        long long left = deadline - now_ms();
+        if (left <= 0) left = 1;
+        ok = write_all_timeout(handoff_fd, b.p, b.len, (int)(left > INT_MAX ? INT_MAX : left)) == 0;
+    }
+
+    if (blocking) fcntl(handoff_fd, F_SETFL, flags);
+
+    if (ok) {
         /* The new server owns duplicates of every descriptor. Exit without
            closing our copies, detaching clients or unlinking the socket. */
         s->adopted = 1;
         s->running = 0;
+    } else {
+        (void)write_all_timeout(handoff_fd, &fail, sizeof fail, ADOPT_TIMEOUT_MS);
     }
     free(b.p);
 }
@@ -5308,16 +5382,25 @@ static void client_read_socket(Client *c, Session *s) {
 }
 
 static void accept_client(Session *s) {
-    int fd = accept(s->listen_fd, NULL, NULL);
-    if (fd < 0) return;
-    int flags = fcntl(fd, F_GETFL, 0);
-    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
-        close(fd);
-        return;
+    for (;;) {
+        int fd = accept(s->listen_fd, NULL, NULL);
+        if (fd < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+#ifdef ECONNABORTED
+            if (errno == ECONNABORTED) continue;
+#endif
+            return;
+        }
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+            close(fd);
+            continue;
+        }
+        Client *c = client_new(fd);
+        c->next = s->clients;
+        s->clients = c;
     }
-    Client *c = client_new(fd);
-    c->next = s->clients;
-    s->clients = c;
 }
 
 static void server_notify_all(Session *s, const char *msg) {
@@ -5646,6 +5729,14 @@ static void server_start(const char *path, const char *name, int readyfd,
             server_fail(readyfd, "listen", err);
             _exit(1);
         }
+        int lflags = fcntl(lfd, F_GETFL, 0);
+        if (lflags < 0 || fcntl(lfd, F_SETFL, lflags | O_NONBLOCK) < 0) {
+            int err = errno;
+            close(lfd);
+            unlink(path);
+            server_fail(readyfd, "fcntl", err);
+            _exit(1);
+        }
         chmod(path, 0600);
 
         s = xcalloc(1, sizeof *s);
@@ -5668,6 +5759,15 @@ static void server_start(const char *path, const char *name, int readyfd,
         }
         s->cur = w;
         session_layout(s);
+    }
+
+    {
+        int lflags = fcntl(lfd, F_GETFL, 0);
+        if (lflags < 0 || fcntl(lfd, F_SETFL, lflags | O_NONBLOCK) < 0) {
+            server_fail(readyfd, "fcntl", errno);
+            if (!adopt_fd) { close(lfd); unlink(path); }
+            _exit(1);
+        }
     }
 
     if (readyfd >= 0) {
