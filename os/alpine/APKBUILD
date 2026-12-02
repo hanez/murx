@@ -1,6 +1,6 @@
 # Local source snapshot; refresh version and checksums with `make pkgsums`.
 pkgname=murx
-pkgver=1.0.5
+pkgver=1.0.6
 pkgrel=0
 pkgdesc="Small persistent terminal multiplexer"
 url="https://codeberg.org/armin/murx"
@@ -26,7 +26,7 @@ package() {
 }
 
 sha512sums="
-178d1cbabfcc2c190662155bb2d8066fc7d9bf87526f5afe5f639b22dccb9d7942cde0be9199f23da0eed49c61b22a64cc97845dd58aa4e253ec389c538df843  murx.c
+472a0ed19e3ac2aabddb17ec9f454c40be46b23a0f7445e1cdd0c678ad3ff7f652d61660aa982398ab26c55829fda73e420983aa2b9ccc6da3d683d899f7b33e  murx.c
 ac75bfe596fae665ba882a10f5d16551bdd02cd601b786364763ac74dbc651c386d3a464eb63e0344354b953611629135190633e3b8ff3a8ef0f0849d60a3f7b  Makefile
 16a542970423f761175da657bc54d37c089197cc3428397c2de51a312280c751b03af70ce38cf5b3fea9e0b2ed006d5b892e54ddbc625806e05e41a726b18225  murx.1
 9f4bf67ad3bf3151a97c7b86c0b0b628e12baae261a5c6a5a704b72b8e2ca86992286047b069b5e66e4f7d49ab771d6225ffa18471a033751e67d67309fc882a  MURX-README.md

@@ -88,7 +88,7 @@
 #define MURX_NOIPA
 #endif
 
-#define MURX_VERSION "1.0.5"
+#define MURX_VERSION "1.0.6"
 #define DEFAULT_PREFIX 0x01
 
 /* client -> server */
@@ -105,6 +105,8 @@ typedef struct {
 } MsgHdr;
 
 static int send_msg(int fd, uint32_t type, const void *data, size_t len);
+struct Client;
+static int client_send_msg(struct Client *c, uint32_t type, const void *data, size_t len);
 
 /* xterm-256 palette indices. The terminal defines the ANSI colours. */
 #define C_BLACK                    0
@@ -392,6 +394,7 @@ static int send_msg(int fd, uint32_t type, const void *data, size_t len);
 
 #define MAX_DIMENSION 1000    /* resource policy, not a C type limit */
 #define MAX_DRAW_BYTES (8u * 1024u * 1024u)
+#define MAX_CLIENT_OUT (16u * 1024u * 1024u)  /* drop slow clients after 16 MiB queued */
 
 #define MIN_COLS 20
 #define MIN_ROWS 5
@@ -1529,6 +1532,8 @@ struct Client {
     int64_t escape_since;
     unsigned char net[65536];
     size_t netlen;
+    unsigned char *out;
+    size_t outlen, outcap, outoff;
 
     Grid prev;
     int prev_valid;
@@ -3185,7 +3190,7 @@ static void draw_frame(Session *s, Client *c, Grid *scr) {
     for (size_t off = 0; off < b.len;) {
         size_t len = b.len - off;
         if (len > MAX_DRAW_BYTES) len = MAX_DRAW_BYTES;
-        if (send_msg(c->fd, S_DRAW, b.p + off, len) < 0) {
+        if (client_send_msg(c, S_DRAW, b.p + off, len) < 0) {
             c->dead = 1;
             break;
         }
@@ -3221,6 +3226,83 @@ static int send_msg(int fd, uint32_t type, const void *data, size_t len) {
     if (write_all(fd, &h, sizeof h) < 0) return -1;
     if (len && write_all(fd, data, len) < 0) return -1;
     return 0;
+}
+
+static void client_out_compact(Client *c) {
+    if (c->outoff == 0) return;
+    if (c->outoff >= c->outlen) {
+        c->outlen = 0;
+        c->outoff = 0;
+        return;
+    }
+    memmove(c->out, c->out + c->outoff, c->outlen - c->outoff);
+    c->outlen -= c->outoff;
+    c->outoff = 0;
+}
+
+static int client_queue(Client *c, const void *data, size_t len) {
+    if (c->fd < 0 || c->dead) return -1;
+    if (len == 0) return 0;
+    size_t pending = c->outlen - c->outoff;
+    if (len > MAX_CLIENT_OUT - pending) {
+        c->dead = 1;
+        return -1;
+    }
+    if (c->outcap - c->outlen < len) {
+        client_out_compact(c);
+        pending = c->outlen - c->outoff;
+        if (c->outcap - c->outlen < len) {
+            size_t cap = c->outcap ? c->outcap : 4096;
+            size_t need = size_add(c->outlen, len);
+            while (cap < need) {
+                size_t next = size_add(cap, cap);
+                cap = next > cap ? next : need;
+            }
+            if (cap > MAX_CLIENT_OUT) cap = MAX_CLIENT_OUT;
+            unsigned char *p = xrealloc(c->out, cap);
+            c->out = p;
+            c->outcap = cap;
+        }
+    }
+    memcpy(c->out + c->outlen, data, len);
+    c->outlen += len;
+    return 0;
+}
+
+static int client_flush(Client *c) {
+    if (c->fd < 0) return -1;
+    while (c->outoff < c->outlen) {
+        size_t len = c->outlen - c->outoff;
+        if (len > (size_t)SSIZE_MAX) len = (size_t)SSIZE_MAX;
+        ssize_t n = write(c->fd, c->out + c->outoff, len);
+        if (n > 0) {
+            c->outoff += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return 0;
+        c->dead = 1;
+        return -1;
+    }
+    c->outlen = 0;
+    c->outoff = 0;
+    return 0;
+}
+
+static int client_send_msg(Client *c, uint32_t type, const void *data, size_t len) {
+    MsgHdr h;
+    if (c->fd < 0 || c->dead) return -1;
+    if (len > UINT32_MAX) { errno = EMSGSIZE; c->dead = 1; return -1; }
+    h.type = type;
+    h.len = (uint32_t)len;
+    if (c->outoff < c->outlen) {
+        if (client_queue(c, &h, sizeof h) < 0) return -1;
+        if (len && client_queue(c, data, len) < 0) return -1;
+        return 0;
+    }
+    if (client_queue(c, &h, sizeof h) < 0) return -1;
+    if (len && client_queue(c, data, len) < 0) return -1;
+    return client_flush(c);
 }
 
 static int read_exact(int fd, void *buf, size_t len) {
@@ -3724,7 +3806,20 @@ static void client_invalidate(Client *c) {
 
 static void client_detach(Client *c, const char *msg) {
     if (c->fd < 0) return;
-    send_msg(c->fd, S_DETACH, msg, size_add(strlen(msg), 1));
+    client_send_msg(c, S_DETACH, msg, size_add(strlen(msg), 1));
+    if (c->outoff < c->outlen) {
+        int flags = fcntl(c->fd, F_GETFL, 0);
+        if (flags >= 0) fcntl(c->fd, F_SETFL, flags & ~O_NONBLOCK);
+        while (c->outoff < c->outlen) {
+            ssize_t n = write(c->fd, c->out + c->outoff, c->outlen - c->outoff);
+            if (n > 0) {
+                c->outoff += (size_t)n;
+                continue;
+            }
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+    }
     close(c->fd);
     c->fd = -1;
     c->dead = 1;
@@ -3743,7 +3838,7 @@ static void client_lock(Client *c) {
     char out[512];
     int n = snprintf(out, sizeof out, "\x1b[0m\x1b[2J\x1b[H\x1b[?25l\x1b[%d;%dH%s", y + 1, x + 1, text);
     if (n > 0 && (size_t)n < sizeof out && c->fd >= 0)
-        send_msg(c->fd, S_DRAW, out, (size_t)n);
+        client_send_msg(c, S_DRAW, out, (size_t)n);
     client_invalidate(c);
 }
 
@@ -3751,7 +3846,7 @@ static void client_unlock(Client *c) {
     c->locked = 0;
     if (c->fd >= 0) {
         const char *seq = "\x1b[2J\x1b[H";
-        send_msg(c->fd, S_DRAW, seq, strlen(seq));
+        client_send_msg(c, S_DRAW, seq, strlen(seq));
     }
     client_invalidate(c);
 }
@@ -4502,6 +4597,7 @@ static void client_remove(Session *s, Client *c) {
     if (c->fd >= 0) close(c->fd);
     if (c->prev_valid) grid_free(&c->prev);
     while (c->scrollbacks) scrollback_remove(&c->scrollbacks);
+    free(c->out);
     free(c);
     session_recalc_size(s);
     invalidate_clients(s);
@@ -4816,6 +4912,10 @@ static int rd_client(HRdBuf *r, Client *c, int *fds, int nfds,
     if (rd_i32(r, &fd_idx) < 0) return -1;
     if (fd_idx < 0 || fd_idx >= nfds) return -1;
     c->fd = fds[fd_idx];
+    {
+        int flags = fcntl(c->fd, F_GETFL, 0);
+        if (flags >= 0) fcntl(c->fd, F_SETFL, flags | O_NONBLOCK);
+    }
     if (rd_i32(r, &c->cols) < 0 || rd_i32(r, &c->rows) < 0 ||
         rd_i32(r, &c->attached) < 0) return -1;
     if (rd_u64(r, &c->order) < 0 || rd_u64(r, &c->input_order) < 0) return -1;
@@ -5210,6 +5310,11 @@ static void client_read_socket(Client *c, Session *s) {
 static void accept_client(Session *s) {
     int fd = accept(s->listen_fd, NULL, NULL);
     if (fd < 0) return;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        close(fd);
+        return;
+    }
     Client *c = client_new(fd);
     c->next = s->clients;
     s->clients = c;
@@ -5217,7 +5322,9 @@ static void accept_client(Session *s) {
 
 static void server_notify_all(Session *s, const char *msg) {
     for (Client *c = s->clients; c; c = c->next) {
-        if (c->fd >= 0) send_msg(c->fd, S_DETACH, msg, size_add(strlen(msg), 1));
+        if (c->fd < 0) continue;
+        client_send_msg(c, S_DETACH, msg, size_add(strlen(msg), 1));
+        client_flush(c);
     }
 }
 
@@ -5307,8 +5414,10 @@ static void run_server(Session *s) {
         int client_poll_count = 0;
         for (Client *c = s->clients; c; c = c->next) {
             if (c->fd >= 0) {
+                short ev = POLLIN;
+                if (c->outoff < c->outlen) ev |= POLLOUT;
                 pfds[idx].fd = c->fd;
-                pfds[idx].events = POLLIN;
+                pfds[idx].events = ev;
                 cmap[client_poll_count] = c;
                 client_poll_count++;
                 idx++;
@@ -5340,7 +5449,12 @@ static void run_server(Session *s) {
             dirty = 1;
         }
         for (int i = 0; i < client_poll_count; i++) {
-            if (pfds[1 + i].revents & (POLLIN | POLLHUP | POLLERR)) {
+            short re = pfds[1 + i].revents;
+            if (re & POLLOUT) {
+                client_flush(cmap[i]);
+                if (cmap[i]->dead) dirty = 1;
+            }
+            if (!cmap[i]->dead && (re & (POLLIN | POLLHUP | POLLERR))) {
                 client_read_socket(cmap[i], s);
                 dirty = 1;
             }
@@ -5433,6 +5547,7 @@ static void server_cleanup(Session *s) {
         if (c->fd >= 0) close(c->fd);
         if (c->prev_valid) grid_free(&c->prev);
         while (c->scrollbacks) scrollback_remove(&c->scrollbacks);
+        free(c->out);
         free(c);
         c = next;
     }
@@ -5852,7 +5967,23 @@ static int spawn_server(const char *path, const char *name,
     }
     if (pid == 0) {
         close(p[0]);
-        if (adopt) close(hp[1]);
+        if (adopt) {
+            close(hp[1]);
+            /* The handoff already carries the server side of the adopting
+               client's connection (and copies of every other socket). Do not
+               also inherit this client's own end: keeping it open in the new
+               server would stop that connection from reporting EOF when the
+               client goes away, leaving a ghost client that the server can
+               later block on while drawing. */
+            int keep_client_fd = 0;
+            for (int i = 0; i < adopt->nfds; i++) {
+                if (adopt->fds[i] == adopt->client_fd) {
+                    keep_client_fd = 1;
+                    break;
+                }
+            }
+            if (!keep_client_fd) close(adopt->client_fd);
+        }
         setsid();
         pid_t pid2 = fork();
         if (pid2 < 0) _exit(1);

@@ -1,3 +1,12 @@
+# murx 1.0.6 released
+
+**December 2, 2026**
+
+- Make client writes non-blocking so a slow or stalled client no longer blocks
+  the server.
+- Do not inherit the adopting client's connection fd in a newly spawned server
+  after handoff.
+
 # murx 1.0.5 released
 
 **November 26, 2026**

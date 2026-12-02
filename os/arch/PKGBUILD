@@ -1,6 +1,6 @@
 # Local source snapshot; refresh version and checksums with `make pkgsums`.
 pkgname=murx
-pkgver=1.0.5
+pkgver=1.0.6
 pkgrel=1
 pkgdesc='Small persistent terminal multiplexer'
 arch=('x86_64' 'aarch64')
@@ -8,7 +8,7 @@ url='https://codeberg.org/armin/murx'
 license=('Apache-2.0')
 depends=('glibc')
 source=('murx.c' 'Makefile' 'murx.1' 'MURX-README.md' 'LICENSE' 'AUTHORS')
-sha256sums=('ba98b27e5c620f47a8e0db3408da1a035e9c494ee4a96b58fcd850752d37e49d'
+sha256sums=('5fcb3de1b23a9cc3d13aa4650cd014f7ba61ae4158b01d2fd713c44e390e06e7'
             '78a9c19c212e8038422e1bb4bb96d9b25eb19ad1359489cd32edf9e1a76638b2'
             '00496e2c82881dfc10e70d64ebcfde94f25bd3227c1481fa29ce564c81b55c2d'
             '5fdf7052f0021cad1f449b6451f20e328cfb4565c44ff33d8e044926ebcdf59c'
