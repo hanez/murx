@@ -4299,19 +4299,35 @@ static int handle_prefix_key(Client *c, Session *s, const unsigned char *buf, si
         if (n < 2) return 0;
         else if (buf[1] == '[' || buf[1] == 'O') {
             if (n < 3) return 0;
-            switch (buf[2]) {
-            case 'A': key = K_UP; break;
-            case 'B': key = K_DOWN; break;
-            case 'C': key = K_RIGHT; break;
-            case 'D': key = K_LEFT; break;
-            case 'Z': key = K_BTAB; break;
-            default: key = 0; break;
-            }
-            used = 3;
-            if (buf[1] == '[' && (buf[2] == '5' || buf[2] == '6')) {
-                if (n < 4) return 0;
-                key = buf[3] == '~' ? (buf[2] == '5' ? K_PGUP : K_PGDN) : 0;
-                used = 4;
+            if (buf[1] == '[') {
+                size_t k = 2;
+                while (k < n && !((unsigned char)buf[k] >= 0x40 && (unsigned char)buf[k] <= 0x7e)) k++;
+                if (k == n) return 0;
+                used = (int)k + 1;
+                if (used == 3) {
+                    switch (buf[2]) {
+                    case 'A': key = K_UP; break;
+                    case 'B': key = K_DOWN; break;
+                    case 'C': key = K_RIGHT; break;
+                    case 'D': key = K_LEFT; break;
+                    case 'Z': key = K_BTAB; break;
+                    default: key = 0; break;
+                    }
+                } else if (used == 4 && buf[3] == '~' && (buf[2] == '5' || buf[2] == '6')) {
+                    key = buf[2] == '5' ? K_PGUP : K_PGDN;
+                } else {
+                    key = 0;
+                }
+            } else {
+                switch (buf[2]) {
+                case 'A': key = K_UP; break;
+                case 'B': key = K_DOWN; break;
+                case 'C': key = K_RIGHT; break;
+                case 'D': key = K_LEFT; break;
+                case 'Z': key = K_BTAB; break;
+                default: key = 0; break;
+                }
+                used = 3;
             }
         } else {
             key = 0;
@@ -4332,12 +4348,20 @@ static void prompt_key(Client *c, Session *s, const unsigned char *buf, size_t n
             *used = 1;
             return;
         }
-        if ((buf[1] == '[' || buf[1] == 'O') && n < 3) {
-            *used = 0;
-            return;
+        if (buf[1] == '[' || buf[1] == 'O') {
+            if (n < 3) { *used = 0; return; }
+            if (buf[1] == '[') {
+                size_t k = 2;
+                while (k < n && !((unsigned char)buf[k] >= 0x40 && (unsigned char)buf[k] <= 0x7e)) k++;
+                if (k == n) { *used = 0; return; }
+                *used = k + 1;
+            } else {
+                *used = 3;
+            }
+        } else {
+            *used = 1;
         }
         c->mode = 0;
-        *used = (buf[1] == '[' || buf[1] == 'O') ? 3 : 1;
         return;
     }
     if (b == '\r' || b == '\n') {
@@ -4397,12 +4421,26 @@ static void menu_key(Client *c, Session *s, const unsigned char *buf, size_t n, 
         if (n < 2) { *used = 0; return; }
         if (buf[1] == '[' || buf[1] == 'O') {
             if (n < 3) { *used = 0; return; }
-            if (buf[2] == 'A') key = K_UP;
-            else if (buf[2] == 'B') key = K_DOWN;
-            else if (buf[2] == 'C') key = K_RIGHT;
-            else if (buf[2] == 'D') key = K_LEFT;
-            else key = 0;
-            *used = 3;
+            if (buf[1] == '[') {
+                size_t k = 2;
+                while (k < n && !((unsigned char)buf[k] >= 0x40 && (unsigned char)buf[k] <= 0x7e)) k++;
+                if (k == n) { *used = 0; return; }
+                *used = k + 1;
+                if (*used == 3) {
+                    if (buf[2] == 'A') key = K_UP;
+                    else if (buf[2] == 'B') key = K_DOWN;
+                    else if (buf[2] == 'C') key = K_RIGHT;
+                    else if (buf[2] == 'D') key = K_LEFT;
+                    else key = 0;
+                } else key = 0;
+            } else {
+                if (buf[2] == 'A') key = K_UP;
+                else if (buf[2] == 'B') key = K_DOWN;
+                else if (buf[2] == 'C') key = K_RIGHT;
+                else if (buf[2] == 'D') key = K_LEFT;
+                else key = 0;
+                *used = 3;
+            }
             if (!key) return;
         } else {
             c->mode = 0;
@@ -4497,6 +4535,26 @@ static void client_feed(Client *c, Session *s, const unsigned char *buf, size_t 
             continue;
         }
         if (c->mode == 3) {
+            if (p[0] == 0x1b) {
+                if (left < 2) { c->mode = 0; i++; continue; }
+                if (p[1] == '[') {
+                    size_t k = 2;
+                    while (k < left && !((unsigned char)p[k] >= 0x40 && (unsigned char)p[k] <= 0x7e)) k++;
+                    if (k == left) break;
+                    c->mode = 0;
+                    i += k + 1;
+                    continue;
+                }
+                if (p[1] == 'O') {
+                    if (left < 3) break;
+                    c->mode = 0;
+                    i += 3;
+                    continue;
+                }
+                c->mode = 0;
+                i++;
+                continue;
+            }
             confirm_key(c, s, p[0]);
             i++;
             continue;
